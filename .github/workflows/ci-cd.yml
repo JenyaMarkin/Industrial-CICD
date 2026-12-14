@@ -28,6 +28,7 @@ jobs:
 
       - name: Run Ruff
         run: ruff check app/ tests/ --output-format=github
+
   test:
     name: Unit Tests - pytest
     runs-on: ubuntu-latest
@@ -49,19 +50,22 @@ jobs:
       - name: Run pytest
         run: python -m pytest tests/ -v
 
-        # добавляем продолжение теста на сборку проекта и проверка его работоспособности
   docker:
-    name: Docker Build and Health Check
+    name: Docker Build, Health Check & SCA
     needs: [lint, test]
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write   # нужно для загрузки SARIF в GitHub Security
 
     steps:
-      - uses: actions/checkout@v6
+      - name: Checkout repository
+        uses: actions/checkout@v6
 
       - name: Build Docker image
         run: docker build -t industrial-api:ci .
-        
+
       - name: Generate Docker image SBOM
         uses: anchore/sbom-action@v0
         with:
@@ -103,3 +107,53 @@ jobs:
       - name: Remove container
         if: always()
         run: docker rm -f industrial-api || true
+
+      # ---------- SCA: Grype сканирует собранный образ ----------
+      - name: Install Grype
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/anchore/grype/main/install.sh | sh -s -- -b /usr/local/bin
+          grype version
+
+      - name: Scan image with Grype
+        id: grype_scan
+        # Один запуск — три формата отчёта. Код возврата 2 при наличии уязвимостей выше порога.
+        run: |
+          grype industrial-api:ci \
+            --fail-on high \
+            --only-fixed \
+            -o table=grype-results.txt \
+            -o json=grype-results.json \
+            -o sarif=grype-results.sarif
+        continue-on-error: true   # чтобы успеть загрузить отчёты даже при провале гейта
+
+      - name: Print Grype summary
+        if: always()
+        run: |
+          if [ -f grype-results.txt ]; then
+            cat grype-results.txt
+          fi
+
+      - name: Upload Grype reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: grype-sca-reports
+          path: |
+            grype-results.txt
+            grype-results.json
+            grype-results.sarif
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload SARIF to GitHub Security
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: grype-results.sarif
+          category: grype-image
+
+      - name: Enforce SCA security gate
+        if: steps.grype_scan.outcome == 'failure'
+        run: |
+          echo "::error::Grype found vulnerabilities at or above HIGH severity with available fixes. See grype-sca-reports artifact."
+          exit 1
