@@ -61,6 +61,23 @@ jobs:
 
       - name: Build Docker image
         run: docker build -t industrial-api:ci .
+        
+      - name: Generate Docker image SBOM
+        uses: anchore/sbom-action@v0
+        with:
+          image: industrial-api:ci
+          format: spdx-json
+          output-file: industrial-api.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: Save SBOM
+        uses: actions/upload-artifact@v7
+        with:
+          name: industrial-api-sbom
+          path: industrial-api.spdx.json
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Start container
         run: docker run -d --name industrial-api --health-interval=5s --health-start-period=30s industrial-api:ci
