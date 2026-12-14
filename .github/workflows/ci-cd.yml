@@ -157,3 +157,80 @@ jobs:
         run: |
           echo "::error::Grype found vulnerabilities at or above HIGH severity with available fixes. See grype-sca-reports artifact."
           exit 1
+
+  zap:
+    name: DAST - ZAP Baseline (passive)
+    needs: [lint, test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Prepare images and report directory
+        run: |
+          docker build -t industrial-api:zap .
+          docker pull ghcr.io/zaproxy/zaproxy:stable
+          mkdir -p zap-reports
+          chmod 777 zap-reports
+
+      - name: Start isolated application
+        run: |
+          docker network create --internal zap-lab
+          docker run -d --name industrial-api --network zap-lab \
+            --health-interval=5s --health-start-period=30s industrial-api:zap
+
+      - name: Wait for application
+        run: |
+          for i in {1..60}; do
+            status=$(docker inspect -f '{{.State.Status}}/{{.State.Health.Status}}' industrial-api)
+            echo "$status"
+            case "$status" in
+              running/healthy) exit 0 ;;
+              running/starting) sleep 2 ;;
+              *) exit 1 ;;
+            esac
+          done
+          echo "::error::Application did not become healthy"
+          exit 1
+
+      # Baseline crawls the local documentation and applies passive rules.
+      # No active scan, Ajax spider, external target, or API attack scan.
+      - name: Run ZAP Baseline
+        run: |
+          docker run --rm --name zap-baseline --network zap-lab \
+            -v "$GITHUB_WORKSPACE/zap-reports:/zap/wrk:rw" \
+            ghcr.io/zaproxy/zaproxy:stable zap-baseline.py \
+            -t http://industrial-api:8000/docs \
+            -m 1 -T 5 -I \
+            -r report.html -J report.json -x report.xml
+          test -s zap-reports/report.html
+          test -s zap-reports/report.json
+          test -s zap-reports/report.xml
+
+      - name: Save ZAP reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: zap-baseline-reports
+          path: |
+            zap-reports/report.html
+            zap-reports/report.json
+            zap-reports/report.xml
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Show application logs on failure
+        if: failure()
+        run: docker logs industrial-api || true
+
+      - name: Clean up
+        if: always()
+        run: |
+          docker rm -f zap-baseline industrial-api || true
+          docker network rm zap-lab || true
