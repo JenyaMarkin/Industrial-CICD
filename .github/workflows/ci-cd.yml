@@ -48,3 +48,41 @@ jobs:
 
       - name: Run pytest
         run: python -m pytest tests/ -v
+
+        # добавляем продолжение теста на сборку проекта и проверка его работоспособности
+  docker:
+    name: Docker Build and Health Check
+    needs: [lint, test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Build Docker image
+        run: docker build -t industrial-api:ci .
+
+      - name: Start container
+        run: docker run -d --name industrial-api --health-interval=5s --health-start-period=30s industrial-api:ci
+
+      - name: Wait for healthy status
+        run: |
+          for i in {1..30}; do
+            status=$(docker inspect -f '{{.State.Status}}/{{.State.Health.Status}}' industrial-api)
+            echo "$status"
+            case "$status" in
+              running/healthy) exit 0 ;;
+              running/starting) sleep 2 ;;
+              *) exit 1 ;;
+            esac
+          done
+          echo "Health check timeout"
+          exit 1
+
+      - name: Show logs on failure
+        if: failure()
+        run: docker logs industrial-api || true
+
+      - name: Remove container
+        if: always()
+        run: docker rm -f industrial-api || true
