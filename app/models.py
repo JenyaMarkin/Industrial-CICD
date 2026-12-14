@@ -14,7 +14,7 @@ to evolve independently.
 from __future__ import annotations
 
 import enum
-from datetime import date, datetime
+from datetime import datetime
 
 from sqlalchemy import (
     Column,
