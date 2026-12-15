@@ -401,6 +401,7 @@ jobs:
             --config p/security-audit \
             --metrics=off \
             --strict \
+            --text-output=semgrep.txt \
             --sarif-output=semgrep.sarif \
             --json-output=semgrep.json \
             app/
@@ -413,6 +414,7 @@ jobs:
           path: |
             semgrep.sarif
             semgrep.json
+            semgrep.txt
           if-no-files-found: warn
           retention-days: 14
 
