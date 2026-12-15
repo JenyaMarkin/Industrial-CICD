@@ -224,7 +224,7 @@ jobs:
             zap-reports/report.xml
           if-no-files-found: warn
           retention-days: 14
-            - name: Track ZAP findings in GitHub Issues
+      - name: Track ZAP findings in GitHub Issues
         if: >-
           success() &&
           github.ref == 'refs/heads/main' &&
