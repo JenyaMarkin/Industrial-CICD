@@ -224,7 +224,137 @@ jobs:
             zap-reports/report.xml
           if-no-files-found: warn
           retention-days: 14
+            - name: Track ZAP findings in GitHub Issues
+        if: >-
+          success() &&
+          github.ref == 'refs/heads/main' &&
+          (github.event_name == 'push' ||
+           github.event_name == 'workflow_dispatch')
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const fs = require('fs');
+            const crypto = require('crypto');
+            const repo = context.repo;
+            const report = JSON.parse(
+              fs.readFileSync('zap-reports/report.json', 'utf8')
+            );
 
+            if (!Array.isArray(report.site) || report.site.length === 0) {
+              throw new Error('ZAP report contains no scanned sites');
+            }
+
+            const runUrl =
+              `${context.serverUrl}/${repo.owner}/${repo.repo}` +
+              `/actions/runs/${context.runId}`;
+
+            const clean = value => String(value ?? '')
+              .replace(/<[^>]*>/g, ' ')
+              .replace(/\s+/g, ' ')
+              .trim();
+
+            for (const label of [
+              { name: 'security', color: 'B60205' },
+              { name: 'dast', color: '5319E7' }
+            ]) {
+              try {
+                await github.rest.issues.getLabel({
+                  ...repo, name: label.name
+                });
+              } catch (error) {
+                if (error.status !== 404) throw error;
+                await github.rest.issues.createLabel({
+                  ...repo, ...label
+                });
+              }
+            }
+
+            const issues = await github.paginate(
+              github.rest.issues.listForRepo,
+              { ...repo, state: 'all', per_page: 100 }
+            );
+
+            let processed = 0;
+            for (const site of report.site) {
+              if (!Array.isArray(site.alerts)) {
+                throw new Error('Unexpected ZAP alerts format');
+              }
+
+              for (const alert of site.alerts) {
+                const rule = String(alert.alertRef || alert.pluginid);
+                const key = crypto.createHash('sha256')
+                  .update(JSON.stringify([site['@name'], rule]))
+                  .digest('hex');
+                const marker = `<!-- zap-finding:${key} -->`;
+
+                const urls = [...new Set(
+                  (alert.instances || [])
+                    .map(instance => instance.uri)
+                    .filter(Boolean)
+                )];
+
+                const title =
+                  `[ZAP] ${clean(alert.riskdesc)}: ` +
+                  clean(alert.name || alert.alert);
+
+                const body = [
+                  marker,
+                  '**Автоматически обновляемые сведения ZAP.**',
+                  'Решения и пояснения добавляй в комментарии.',
+                  '',
+                  `Правило: ${rule}`,
+                  `Сайт: ${site['@name']}`,
+                  `Критичность: ${clean(alert.riskdesc)}`,
+                  '',
+                  '**Описание**',
+                  clean(alert.desc).slice(0, 6000),
+                  '',
+                  '**Рекомендация ZAP**',
+                  clean(alert.solution).slice(0, 6000),
+                  '',
+                  '**Адреса — первые 20**',
+                  ...urls.slice(0, 20).map(url => `- ${url}`),
+                  '',
+                  `Последнее обнаружение: ${context.sha}`,
+                  `[Запуск и полные отчёты](${runUrl})`
+                ].join('\n');
+
+                const existing = issues.find(issue =>
+                  !issue.pull_request &&
+                  issue.body?.startsWith(marker)
+                );
+
+                if (existing) {
+                  const update = {
+                    ...repo,
+                    issue_number: existing.number,
+                    title: title.slice(0, 250),
+                    body
+                  };
+
+                  if (existing.state === 'closed' &&
+                      existing.state_reason !== 'not_planned') {
+                    update.state = 'open';
+                    update.state_reason = 'reopened';
+                  }
+
+                  await github.rest.issues.update(update);
+                } else {
+                  const result = await github.rest.issues.create({
+                    ...repo,
+                    title: title.slice(0, 250),
+                    body,
+                    labels: ['security', 'dast']
+                  });
+                  issues.push(result.data);
+                }
+
+                processed++;
+              }
+            }
+
+            core.info(`Processed ZAP findings: ${processed}`);
+            
       - name: Show application logs on failure
         if: failure()
         run: docker logs industrial-api || true
